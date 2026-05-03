@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PyMorph IDE - 意图驱动开发环境</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <h1 class="logo">PyMorph</h1>
+            <p class="tagline">意图驱动的集成开发环境</p>
+        </header>
+
+        <main class="main-content">
+            <section class="input-section">
+                <h2>描述您的项目需求</h2>
+                <p class="description">用自然语言描述您想要创建的项目，PyMorph 会自动生成完整的项目结构。</p>
+                
+                <div class="form-group">
+                    <label for="projectName">项目名称</label>
+                    <input type="text" id="projectName" placeholder="例如: my-awesome-project" value="my_project">
+                </div>
+
+                <div class="form-group">
+                    <label for="framework">选择框架 (可选)</label>
+                    <select id="framework">
+                        <option value="">自动检测</option>
+                        <option value="fastapi">FastAPI</option>
+                        <option value="flask">Flask</option>
+                        <option value="django">Django</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="description">项目描述</label>
+                    <textarea id="description" rows="6" placeholder="例如：写一个基于FastAPI的后端，需要用户认证，并连接到AWS S3存储图片"></textarea>
+                </div>
+
+                <div class="feature-tags">
+                    <span class="tag-title">常用功能:</span>
+                    <button class="tag-btn" data-feature="用户认证">用户认证</button>
+                    <button class="tag-btn" data-feature="AWS S3">AWS S3</button>
+                    <button class="tag-btn" data-feature="数据库">数据库</button>
+                    <button class="tag-btn" data-feature="单元测试">单元测试</button>
+                    <button class="tag-btn" data-feature="REST API">REST API</button>
+                </div>
+
+                <button id="generateBtn" class="generate-btn">
+                    <span class="btn-text">生成项目</span>
+                    <span class="btn-loader" style="display: none;">生成中...</span>
+                </button>
+            </section>
+
+            <section class="output-section" id="outputSection" style="display: none;">
+                <h2>生成结果</h2>
+                
+                <div class="result-summary" id="resultSummary">
+                    <!-- 摘要信息将在这里显示 -->
+                </div>
+
+                <div class="file-structure" id="fileStructure">
+                    <h3>项目文件结构</h3>
+                    <div class="file-tree" id="fileTree">
+                        <!-- 文件树将在这里显示 -->
+                    </div>
+                </div>
+
+                <div class="file-content-section" id="fileContentSection" style="display: none;">
+                    <h3>文件内容: <span id="currentFileName"></span></h3>
+                    <div class="file-description" id="fileDescription"></div>
+                    <pre class="code-block"><code id="fileContent"></code></pre>
+                </div>
+
+                <div class="dependencies-section" id="dependenciesSection" style="display: none;">
+                    <h3>所需依赖</h3>
+                    <div class="dependencies-list" id="dependenciesList">
+                        <!-- 依赖列表将在这里显示 -->
+                    </div>
+                </div>
+
+                <div class="next-steps-section" id="nextStepsSection" style="display: none;">
+                    <h3>后续步骤</h3>
+                    <ol class="steps-list" id="stepsList">
+                        <!-- 步骤列表将在这里显示 -->
+                    </ol>
+                </div>
+
+                <div class="actions-section">
+                    <button id="downloadBtn" class="action-btn" style="display: none;">
+                        下载项目文件
+                    </button>
+                    <button id="newProjectBtn" class="action-btn secondary">
+                        新建项目
+                    </button>
+                </div>
+            </section>
+
+            <section class="error-section" id="errorSection" style="display: none;">
+                <div class="error-message">
+                    <h3>出错了</h3>
+                    <p id="errorText"></p>
+                </div>
+            </section>
+        </main>
+
+        <footer class="footer">
+            <p>PyMorph IDE - 让开发更简单</p>
+        </footer>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
