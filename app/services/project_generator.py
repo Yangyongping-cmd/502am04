@@ -1,20 +1,211 @@
 import logging
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 import re
 
 from app.models import ProjectResponse, FileStructure
+from app.services.self_healing_engine import (
+    get_self_healing_engine,
+    SelfHealingEngine,
+    GenerationResult as HealingGenerationResult
+)
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+
 class ProjectGenerator:
-    def __init__(self):
+    """
+    项目生成器（重构版）
+    
+    支持两种生成模式：
+    1. LLM 驱动模式（推荐）- 使用大语言模型智能生成代码
+    2. 模板模式（备用）- 使用硬编码模板
+    
+    同时集成自愈合功能，自动修复生成的代码错误。
+    """
+    
+    def __init__(
+        self,
+        self_healing_engine: Optional[SelfHealingEngine] = None,
+        use_llm: Optional[bool] = None,
+        enable_self_healing: bool = True
+    ):
+        """
+        初始化项目生成器
+        
+        Args:
+            self_healing_engine: 自愈合引擎实例
+            use_llm: 是否使用 LLM 模式（None 表示自动检测）
+            enable_self_healing: 是否启用自愈合功能
+        """
+        self.self_healing_engine = self_healing_engine or get_self_healing_engine()
+        self.enable_self_healing = enable_self_healing
+        
+        # 自动检测是否使用 LLM 模式
+        if use_llm is None:
+            # 检查是否有 API Key
+            has_api_key = bool(settings.API_KEY or settings.OPENAI_API_KEY)
+            self.use_llm = has_api_key
+            logger.info(f"自动检测 LLM 模式: {'启用' if self.use_llm else '禁用'}（API Key 存在: {has_api_key}）")
+        else:
+            self.use_llm = use_llm
+            logger.info(f"LLM 模式: {'启用' if self.use_llm else '禁用'}")
+        
+        # 旧模板系统的模板映射
         self.templates = {
-            "fastapi": self._generate_fastapi_project,
-            "flask": self._generate_flask_project,
-            "django": self._generate_django_project,
+            "fastapi": self._generate_fastapi_project_template,
+            "flask": self._generate_flask_project_template,
+            "django": self._generate_django_project_template,
         }
+        
+        logger.info("项目生成器初始化完成")
     
     async def generate_project(
+        self,
+        description: str,
+        project_name: str,
+        framework: Optional[str] = None,
+        features: Optional[List[str]] = None,
+        enable_healing: Optional[bool] = None
+    ) -> ProjectResponse:
+        """
+        核心项目生成函数
+        
+        根据配置选择使用 LLM 模式或模板模式。
+        
+        Args:
+            description: 用户的自然语言描述
+            project_name: 项目名称
+            framework: 指定的框架
+            features: 功能列表（模板模式使用）
+            enable_healing: 是否启用自愈合（覆盖实例设置）
+        
+        Returns:
+            ProjectResponse 对象
+        """
+        logger.info(f"开始生成项目: {project_name}")
+        logger.info(f"描述: {description[:100]}...")
+        
+        # 决定是否使用自愈合
+        should_heal = enable_healing if enable_healing is not None else self.enable_self_healing
+        
+        if self.use_llm:
+            # 使用 LLM 驱动模式
+            return await self._generate_with_llm(
+                description=description,
+                project_name=project_name,
+                framework=framework,
+                enable_healing=should_heal
+            )
+        else:
+            # 使用模板模式（备用）
+            logger.warning("使用模板模式（备用），建议配置 API Key 以启用 LLM 模式")
+            return await self._generate_with_template(
+                description=description,
+                project_name=project_name,
+                framework=framework,
+                features=features
+            )
+    
+    async def _generate_with_llm(
+        self,
+        description: str,
+        project_name: str,
+        framework: Optional[str] = None,
+        enable_healing: bool = True
+    ) -> ProjectResponse:
+        """
+        使用 LLM 生成项目
+        
+        Args:
+            description: 用户描述
+            project_name: 项目名称
+            framework: 框架
+            enable_healing: 是否启用自愈合
+        
+        Returns:
+            ProjectResponse 对象
+        """
+        logger.info(f"使用 LLM 模式生成项目: {project_name}")
+        
+        try:
+            # 调用自愈合引擎的生成和修复功能
+            result: HealingGenerationResult = await self.self_healing_engine.generate_and_heal(
+                user_description=description,
+                project_name=project_name,
+                framework=framework,
+                enable_healing=enable_healing
+            )
+            
+            # 转换为旧的响应格式
+            return self._convert_healing_result_to_response(result)
+            
+        except Exception as e:
+            logger.error(f"LLM 模式生成失败: {str(e)}", exc_info=True)
+            
+            # 如果 LLM 失败，回退到模板模式
+            logger.info("回退到模板模式...")
+            return await self._generate_with_template(
+                description=description,
+                project_name=project_name,
+                framework=framework
+            )
+    
+    def _convert_healing_result_to_response(
+        self,
+        result: HealingGenerationResult
+    ) -> ProjectResponse:
+        """
+        将自愈合引擎的结果转换为旧的响应格式
+        
+        Args:
+            result: HealingGenerationResult 对象
+        
+        Returns:
+            ProjectResponse 对象
+        """
+        # 转换文件列表
+        files = []
+        for file_info in result.files:
+            files.append(FileStructure(
+                path=file_info.get("path", ""),
+                content=file_info.get("content", ""),
+                description=file_info.get("description", "")
+            ))
+        
+        # 构建摘要
+        summary_parts = [result.summary]
+        
+        if result.healing_result:
+            healing = result.healing_result
+            if healing.success:
+                summary_parts.append(f"\n\n✅ 自愈合成功！")
+                summary_parts.append(f"修复尝试次数: {len(healing.attempts)}")
+                summary_parts.append(f"总耗时: {healing.total_time_ms:.0f}ms")
+            elif healing.attempts:
+                summary_parts.append(f"\n\n⚠️ 自愈合完成但存在问题")
+                summary_parts.append(f"尝试了 {len(healing.attempts)} 次修复")
+                if healing.original_error:
+                    summary_parts.append(f"原始错误: {healing.original_error[:100]}")
+        
+        summary = "\n".join(summary_parts)
+        
+        # 构建后续步骤
+        next_steps = result.next_steps.copy()
+        
+        if result.healing_attempts > 0:
+            next_steps.insert(0, f"💡 代码已通过 {result.healing_attempts} 次自愈合修复")
+        
+        return ProjectResponse(
+            success=result.success,
+            project_name=result.project_name,
+            files=files,
+            dependencies=result.dependencies,
+            summary=summary,
+            next_steps=next_steps
+        )
+    
+    async def _generate_with_template(
         self,
         description: str,
         project_name: str,
@@ -22,13 +213,18 @@ class ProjectGenerator:
         features: Optional[List[str]] = None
     ) -> ProjectResponse:
         """
-        核心项目生成函数
+        使用模板模式生成项目（备用方案）
         
-        根据用户的自然语言描述，分析需求并生成相应的项目结构。
-        这是 MVP 版本，使用基于规则的方法来识别项目类型。
+        Args:
+            description: 用户描述
+            project_name: 项目名称
+            framework: 框架
+            features: 功能列表
+        
+        Returns:
+            ProjectResponse 对象
         """
-        logger.info(f"开始生成项目: {project_name}")
-        logger.info(f"描述: {description[:100]}...")
+        logger.info(f"使用模板模式生成项目: {project_name}")
         
         # 分析用户描述，推断使用的框架和功能
         detected_framework = framework or self._detect_framework(description)
@@ -43,9 +239,12 @@ class ProjectGenerator:
             result = generator_func(project_name, detected_features, description)
         else:
             # 默认使用 FastAPI 模板
-            result = self._generate_fastapi_project(project_name, detected_features, description)
+            result = self._generate_fastapi_project_template(project_name, detected_features, description)
         
-        logger.info(f"项目生成完成: {project_name}")
+        # 添加提示信息
+        result.summary += "\n\n⚠️ 提示：当前使用模板模式（备用）"
+        result.summary += "\n建议配置 OpenAI API Key 以启用智能 LLM 模式，获得更好的代码生成效果。"
+        
         return result
     
     def _detect_framework(self, description: str) -> str:
@@ -83,32 +282,32 @@ class ProjectGenerator:
         
         return features
     
-    def _generate_fastapi_project(
+    def _generate_fastapi_project_template(
         self, 
         project_name: str, 
         features: List[str], 
         description: str
     ) -> ProjectResponse:
-        """生成 FastAPI 项目结构"""
+        """生成 FastAPI 项目结构（模板版本）"""
         files = []
         dependencies = ["fastapi", "uvicorn", "pydantic", "python-dotenv"]
         
         # 基础项目文件
         files.append(FileStructure(
             path="main.py",
-            content=self._generate_fastapi_main(features),
+            content=self._generate_fastapi_main_template(features),
             description="FastAPI 应用主入口文件"
         ))
         
         files.append(FileStructure(
             path="requirements.txt",
-            content="\n".join(dependencies + self._get_additional_dependencies(features)),
+            content="\n".join(dependencies + self._get_additional_dependencies_template(features)),
             description="项目依赖文件"
         ))
         
         files.append(FileStructure(
             path=".env.example",
-            content=self._generate_env_example(features),
+            content=self._generate_env_example_template(features),
             description="环境变量示例文件"
         ))
         
@@ -116,51 +315,51 @@ class ProjectGenerator:
         if "authentication" in features:
             files.append(FileStructure(
                 path="app/auth.py",
-                content=self._generate_auth_module(),
+                content=self._generate_auth_module_template(),
                 description="用户认证模块"
             ))
         
         if "s3_storage" in features:
             files.append(FileStructure(
                 path="app/s3_service.py",
-                content=self._generate_s3_module(),
+                content=self._generate_s3_module_template(),
                 description="AWS S3 存储服务"
             ))
         
         if "database" in features:
             files.append(FileStructure(
                 path="app/database.py",
-                content=self._generate_database_module(),
+                content=self._generate_database_module_template(),
                 description="数据库连接和配置"
             ))
             
             files.append(FileStructure(
                 path="app/models.py",
-                content=self._generate_models_module(),
+                content=self._generate_models_module_template(),
                 description="数据模型定义"
             ))
         
         if "testing" in features:
             files.append(FileStructure(
                 path="tests/test_main.py",
-                content=self._generate_test_file(),
+                content=self._generate_test_file_template(),
                 description="单元测试文件"
             ))
         
         # 生成项目摘要
-        summary = self._generate_summary(project_name, "FastAPI", features, description)
-        next_steps = self._generate_next_steps(features)
+        summary = self._generate_summary_template(project_name, "FastAPI", features, description)
+        next_steps = self._generate_next_steps_template(features)
         
         return ProjectResponse(
             success=True,
             project_name=project_name,
             files=files,
-            dependencies=dependencies + self._get_additional_dependencies(features),
+            dependencies=dependencies + self._get_additional_dependencies_template(features),
             summary=summary,
             next_steps=next_steps
         )
     
-    def _generate_fastapi_main(self, features: List[str]) -> str:
+    def _generate_fastapi_main_template(self, features: List[str]) -> str:
         """生成 FastAPI 主应用代码"""
         imports = [
             "from fastapi import FastAPI",
@@ -212,7 +411,7 @@ class ProjectGenerator:
         
         return "\n".join(imports + app_code)
     
-    def _generate_auth_module(self) -> str:
+    def _generate_auth_module_template(self) -> str:
         """生成用户认证模块"""
         return '''from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -224,7 +423,6 @@ from passlib.context import CryptContext
 
 router = APIRouter()
 
-# 配置 (生产环境应放在环境变量中)
 SECRET_KEY = "your-secret-key-change-in-production"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
@@ -232,7 +430,6 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 30
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
 
-# 模拟用户数据库
 fake_users_db = {}
 
 class Token(BaseModel):
@@ -298,7 +495,7 @@ async def register(username: str, password: str, email: Optional[str] = None):
     return {"message": "用户注册成功", "username": username}
 '''
     
-    def _generate_s3_module(self) -> str:
+    def _generate_s3_module_template(self) -> str:
         """生成 S3 存储服务模块"""
         return '''from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import JSONResponse
@@ -316,21 +513,17 @@ class S3Config(BaseModel):
     aws_region: str = "us-east-1"
     bucket_name: str
 
-# 模拟 S3 存储 (实际项目中应使用 boto3)
 class MockS3Service:
     def __init__(self):
         self.storage = {}
     
     async def upload_file(self, file: UploadFile, bucket: str) -> dict:
-        """上传文件到 S3"""
         file_id = str(uuid.uuid4())
         file_extension = os.path.splitext(file.filename)[1] if file.filename else ""
         key = f"{datetime.now().strftime('%Y/%m/%d')}/{file_id}{file_extension}"
         
-        # 读取文件内容
         content = await file.read()
         
-        # 存储到模拟 S3
         if bucket not in self.storage:
             self.storage[bucket] = {}
         
@@ -351,13 +544,11 @@ class MockS3Service:
         }
     
     async def get_file(self, bucket: str, key: str) -> Optional[dict]:
-        """从 S3 获取文件"""
         if bucket not in self.storage or key not in self.storage[bucket]:
             return None
         return self.storage[bucket][key]
     
     async def delete_file(self, bucket: str, key: str) -> bool:
-        """从 S3 删除文件"""
         if bucket in self.storage and key in self.storage[bucket]:
             del self.storage[bucket][key]
             return True
@@ -370,7 +561,6 @@ async def upload_file(
     file: UploadFile = File(...),
     bucket: str = "default-bucket"
 ):
-    """上传文件到 S3 存储"""
     try:
         result = await s3_service.upload_file(file, bucket)
         return JSONResponse(
@@ -386,7 +576,6 @@ async def upload_file(
 
 @router.get("/files/{bucket}/{key:path}")
 async def get_file_info(bucket: str, key: str):
-    """获取文件信息"""
     file_info = await s3_service.get_file(bucket, key)
     if not file_info:
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -405,7 +594,6 @@ async def get_file_info(bucket: str, key: str):
 
 @router.delete("/files/{bucket}/{key:path}")
 async def delete_file(bucket: str, key: str):
-    """删除文件"""
     deleted = await s3_service.delete_file(bucket, key)
     if not deleted:
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -413,7 +601,7 @@ async def delete_file(bucket: str, key: str):
     return {"success": True, "message": "文件删除成功"}
 '''
     
-    def _generate_database_module(self) -> str:
+    def _generate_database_module_template(self) -> str:
         """生成数据库模块"""
         return '''from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
@@ -423,33 +611,21 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# 数据库 URL 配置
 SQLALCHEMY_DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "sqlite:///./test.db"
 )
 
-# 创建数据库引擎
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
-    connect_args={"check_same_thread": False}  # 仅用于 SQLite
+    connect_args={"check_same_thread": False}
 )
 
-# 创建会话工厂
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-# 创建基础模型类
 Base = declarative_base()
 
 def get_db():
-    """
-    获取数据库会话的依赖函数
-    
-    用法:
-        @app.get("/items/")
-        def read_items(db: Session = Depends(get_db)):
-            ...
-    """
     db = SessionLocal()
     try:
         yield db
@@ -457,12 +633,11 @@ def get_db():
         db.close()
 
 def init_db():
-    """初始化数据库，创建所有表"""
     Base.metadata.create_all(bind=engine)
     print("数据库初始化完成")
 '''
     
-    def _generate_models_module(self) -> str:
+    def _generate_models_module_template(self) -> str:
         """生成数据模型模块"""
         return '''from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text
 from sqlalchemy.sql import func
@@ -497,29 +672,14 @@ class FileStorage(Base):
     bucket_name = Column(String(100))
     s3_key = Column(String(500))
     s3_url = Column(String(500))
-    uploaded_by = Column(Integer)  # 用户 ID
+    uploaded_by = Column(Integer)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     def __repr__(self):
         return f"<FileStorage {self.filename}>"
-
-class AuditLog(Base):
-    """审计日志模型"""
-    __tablename__ = "audit_logs"
-
-    id = Column(Integer, primary_key=True, index=True)
-    action = Column(String(50), nullable=False)
-    user_id = Column(Integer)
-    details = Column(Text)
-    ip_address = Column(String(50))
-    user_agent = Column(String(255))
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-    def __repr__(self):
-        return f"<AuditLog {self.action}>"
 '''
     
-    def _generate_test_file(self) -> str:
+    def _generate_test_file_template(self) -> str:
         """生成测试文件"""
         return '''import pytest
 from fastapi.testclient import TestClient
@@ -531,69 +691,18 @@ class TestHealthCheck:
     """健康检查测试"""
     
     def test_health_check_endpoint(self):
-        """测试健康检查端点"""
         response = client.get("/health")
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "healthy"
     
     def test_root_endpoint(self):
-        """测试根端点"""
         response = client.get("/")
         assert response.status_code == 200
         data = response.json()
         assert "message" in data
 
-class TestAuthentication:
-    """认证功能测试"""
-    
-    def test_user_registration(self):
-        """测试用户注册"""
-        response = client.post(
-            "/auth/register",
-            params={
-                "username": "testuser",
-                "password": "testpass123",
-                "email": "test@example.com"
-            }
-        )
-        # 注意：实际测试中可能需要先检查用户是否存在
-        assert response.status_code in [200, 400]
-    
-    def test_login_endpoint_exists(self):
-        """测试登录端点存在"""
-        response = client.post(
-            "/auth/token",
-            data={
-                "username": "nonexistent",
-                "password": "wrongpass"
-            }
-        )
-        # 即使凭证错误，端点也应该响应
-        assert response.status_code in [401, 200]
-
-class TestFileUpload:
-    """文件上传测试"""
-    
-    def test_upload_endpoint_exists(self):
-        """测试上传端点存在"""
-        files = {"file": ("test.txt", b"test content", "text/plain")}
-        response = client.post("/s3/upload", files=files)
-        # 端点应该响应
-        assert response.status_code in [200, 500]
-
-@pytest.fixture
-def test_user():
-    """创建测试用户的 fixture"""
-    return {
-        "username": "pytest_user",
-        "password": "pytest_pass",
-        "email": "pytest@example.com"
-    }
-
 def test_api_structure():
-    """测试 API 基本结构"""
-    # 测试常见的端点模式
     endpoints_to_test = [
         ("/", "GET"),
         ("/health", "GET"),
@@ -605,11 +714,10 @@ def test_api_structure():
         else:
             response = client.post(endpoint)
         
-        # 确保所有端点都能响应（不应该有 404）
         assert response.status_code != 404
 '''
     
-    def _generate_env_example(self, features: List[str]) -> str:
+    def _generate_env_example_template(self, features: List[str]) -> str:
         """生成环境变量示例文件"""
         lines = [
             "# PyMorph 项目环境变量配置",
@@ -627,7 +735,6 @@ def test_api_structure():
                 "# 数据库配置",
                 "DATABASE_URL=sqlite:///./app.db",
                 "# PostgreSQL 示例: postgresql://user:pass@localhost/dbname",
-                "# MySQL 示例: mysql+pymysql://user:pass@localhost/dbname",
                 "",
             ])
         
@@ -652,13 +759,13 @@ def test_api_structure():
         
         return "\n".join(lines)
     
-    def _generate_flask_project(
+    def _generate_flask_project_template(
         self, 
         project_name: str, 
         features: List[str], 
         description: str
     ) -> ProjectResponse:
-        """生成 Flask 项目结构 (简化版)"""
+        """生成 Flask 项目结构"""
         files = [
             FileStructure(
                 path="app.py",
@@ -686,17 +793,17 @@ def test_api_structure():
             ]
         )
     
-    def _generate_django_project(
+    def _generate_django_project_template(
         self, 
         project_name: str, 
         features: List[str], 
         description: str
     ) -> ProjectResponse:
-        """生成 Django 项目结构 (简化版)"""
+        """生成 Django 项目结构"""
         files = [
             FileStructure(
                 path="manage.py",
-                content="#!/usr/bin/env python\n\"\"\"Django's command-line utility for administrative tasks.\"\"\"\nimport os\nimport sys\n\ndef main():\n    \"\"\"Run administrative tasks.\"\"\"\n    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')\n    try:\n        from django.core.management import execute_from_command_line\n    except ImportError as exc:\n        raise ImportError(\n            \"Couldn't import Django. Are you sure it's installed and \"\n            \"available on your PYTHONPATH environment variable? Did you \"\n            \"forget to activate a virtual environment?\"\n        ) from exc\n    execute_from_command_line(sys.argv)\n\nif __name__ == '__main__':\n    main()\n",
+                content="#!/usr/bin/env python\n\"\"\"Django's command-line utility for administrative tasks.\"\"\"\nimport os\nimport sys\n\ndef main():\n    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')\n    try:\n        from django.core.management import execute_from_command_line\n    except ImportError as exc:\n        raise ImportError(\n            \"Couldn't import Django. Are you sure it's installed?\"\n        ) from exc\n    execute_from_command_line(sys.argv)\n\nif __name__ == '__main__':\n    main()\n",
                 description="Django 管理脚本"
             ),
             FileStructure(
@@ -721,7 +828,7 @@ def test_api_structure():
             ]
         )
     
-    def _get_additional_dependencies(self, features: List[str]) -> List[str]:
+    def _get_additional_dependencies_template(self, features: List[str]) -> List[str]:
         """根据功能获取额外的依赖"""
         deps = []
         
@@ -739,7 +846,7 @@ def test_api_structure():
         
         return deps
     
-    def _generate_summary(
+    def _generate_summary_template(
         self, 
         project_name: str, 
         framework: str, 
@@ -770,7 +877,7 @@ def test_api_structure():
         
         return "\n".join(summary_parts)
     
-    def _generate_next_steps(self, features: List[str]) -> List[str]:
+    def _generate_next_steps_template(self, features: List[str]) -> List[str]:
         """生成后续步骤"""
         steps = [
             "1. 创建并激活虚拟环境",
@@ -791,16 +898,34 @@ def test_api_structure():
         
         return steps
 
-# 创建全局实例
-project_generator = ProjectGenerator()
 
-# 导出核心函数
+# 创建全局实例
+project_generator: Optional[ProjectGenerator] = None
+
+
+def get_project_generator() -> ProjectGenerator:
+    """获取全局项目生成器实例"""
+    global project_generator
+    
+    if project_generator is None:
+        project_generator = ProjectGenerator()
+    
+    return project_generator
+
+
+def set_project_generator(generator: ProjectGenerator):
+    """设置全局项目生成器（用于测试）"""
+    global project_generator
+    project_generator = generator
+
+
+# 导出核心函数（保持向后兼容）
 async def generate_project(
     description: str,
     project_name: str,
     framework: Optional[str] = None,
     features: Optional[List[str]] = None
 ) -> ProjectResponse:
-    return await project_generator.generate_project(
+    return await get_project_generator().generate_project(
         description, project_name, framework, features
     )
